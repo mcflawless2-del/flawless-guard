@@ -4,13 +4,25 @@ const {
     GatewayIntentBits,
     EmbedBuilder,
     PermissionsBitField,
-    AuditLogEvent
+    REST,
+    Routes,
+    SlashCommandBuilder
 } = require('discord.js');
+const {
+    joinVoiceChannel,
+    createAudioPlayer,
+    createAudioResource,
+    AudioPlayerStatus,
+    NoSubscriberBehavior,
+    entersState,
+    VoiceConnectionStatus
+} = require('@discordjs/voice');
+const play = require('play-dl');
 
 const PORT = process.env.PORT || 3000;
 http.createServer((req, res) => {
     res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
-    res.end('Flawless Guard & DM bot aktif!');
+    res.end('Flawless DM & Müzik bot aktif!');
 }).listen(PORT, () => {
     console.log(`🌐 Web sunucusu aktif (${PORT}).`);
 });
@@ -21,7 +33,7 @@ const client = new Client({
         GatewayIntentBits.GuildMessages,
         GatewayIntentBits.MessageContent,
         GatewayIntentBits.GuildMembers,
-        GatewayIntentBits.GuildModeration
+        GatewayIntentBits.GuildVoiceStates
     ]
 });
 
@@ -38,188 +50,157 @@ const CONFIG = {
     TOPLU_DM_GECIKME_MS: 1200
 };
 
-const GUARD_CONFIG = {
-    LOG_KANALI_ID: '', // İsteğe bağlı: koruma log kanalının ID'si
-    GUVENLI_KULLANICILAR: [], // Korumadan muaf tutulacak kullanıcı ID'leri
-    GUVENLI_ROLLER: [], // Korumadan muaf tutulacak rol ID'leri
-    LIMITLER: {
-        KANAL_SILME_BAN_LIMITI: 2, // 2 kanal silindiğinde ban
-        ROL_SILME_BAN_LIMITI: 2, // 2 rol silindiğinde ban
-        BAN_LIMITI: 2, // 2 kişiyi banladığında ban
-        KICK_LIMITI: 2, // 2 kişiyi attığında ban
-        SURE_MS: 20000 // 20 saniye içindeki işlemler sayılır
-    }
-};
-
-const islemSayaclari = new Map();
+const muzikOynaticilar = new Map();
 let hazirOldu = false;
 
 function bekle(ms) {
     return new Promise(resolve => setTimeout(resolve, ms));
 }
 
-function guvenliMi(guild, memberId) {
-    if (!guild || !memberId) return true;
-    if (memberId === guild.ownerId) return true;
-    if (client.user && memberId === client.user.id) return true;
-    if (GUARD_CONFIG.GUVENLI_KULLANICILAR.includes(memberId)) return true;
+async function slashKomutlariKaydet(botClient) {
+    const token = process.env.BOT_TOKEN;
+    if (!token || !botClient.user) return;
 
-    const member = guild.members.cache.get(memberId);
-    if (!member) return false;
+    const commands = [
+        new SlashCommandBuilder()
+            .setName('oynat')
+            .setDescription('Bir parça, albüm veya çalma listesi oynatır.')
+            .addStringOption(option =>
+                option
+                    .setName('arama')
+                    .setDescription('Çalmak istediğiniz şarkı adı veya bağlantı')
+                    .setRequired(true)
+            )
+            .toJSON()
+    ];
 
-    return member.roles.cache.some(role => GUARD_CONFIG.GUVENLI_ROLLER.includes(role.id));
+    const rest = new REST({ version: '10' }).setToken(token);
+
+    try {
+        await rest.put(Routes.applicationCommands(botClient.user.id), { body: commands });
+        console.log('✅ /oynat slash komutu kaydedildi.');
+    } catch (err) {
+        console.error('❌ Slash komut kaydedilemedi:', err.message);
+    }
 }
 
-function sayacArtir(guildId, userId, anahtar, sureMs = GUARD_CONFIG.LIMITLER.SURE_MS) {
-    const key = `${guildId}:${userId}:${anahtar}`;
-    const simdi = Date.now();
-    const kayitlar = (islemSayaclari.get(key) || []).filter(zaman => simdi - zaman < sureMs);
-    kayitlar.push(simdi);
-    islemSayaclari.set(key, kayitlar);
-    return kayitlar.length;
+async function sarkiCal(interaction, sorgu) {
+    const voiceChannel = interaction.member?.voice?.channel;
+    if (!voiceChannel) {
+        return interaction.editReply('❌ Şarkı çalmak için önce bir **ses kanalına** girmen gerekiyor.');
+    }
+
+    let videoBilgi = null;
+
+    if (play.yt_validate(sorgu) === 'video') {
+        const info = await play.video_info(sorgu).catch(() => null);
+        if (info && info.video_details) {
+            videoBilgi = {
+                title: info.video_details.title,
+                url: info.video_details.url,
+                duration: info.video_details.durationRaw
+            };
+        }
+    } else {
+        const arananlar = await play.search(sorgu, { limit: 1 }).catch(() => []);
+        if (arananlar && arananlar.length > 0) {
+            videoBilgi = {
+                title: arananlar[0].title,
+                url: arananlar[0].url,
+                duration: arananlar[0].durationRaw
+            };
+        }
+    }
+
+    if (!videoBilgi) {
+        return interaction.editReply(`❌ **"${sorgu}"** için sonuç bulunamadı.`);
+    }
+
+    let durum = muzikOynaticilar.get(interaction.guild.id);
+
+    if (!durum) {
+        const connection = joinVoiceChannel({
+            channelId: voiceChannel.id,
+            guildId: interaction.guild.id,
+            adapterCreator: interaction.guild.voiceAdapterCreator,
+            selfMute: false,
+            selfDeaf: true
+        });
+
+        await entersState(connection, VoiceConnectionStatus.Ready, 15000).catch(() => {});
+
+        const player = createAudioPlayer({
+            behaviors: {
+                noSubscriber: NoSubscriberBehavior.Pause
+            }
+        });
+
+        connection.subscribe(player);
+
+        durum = {
+            connection,
+            player,
+            kuyruk: [],
+            aktif: false
+        };
+
+        player.on(AudioPlayerStatus.Idle, () => {
+            siradakiSarkiyiCal(interaction.guild.id);
+        });
+
+        player.on('error', (err) => {
+            console.error('❌ Ses oynatıcı hatası:', err.message);
+            siradakiSarkiyiCal(interaction.guild.id);
+        });
+
+        muzikOynaticilar.set(interaction.guild.id, durum);
+    } else if (durum.connection.joinConfig.channelId !== voiceChannel.id) {
+        joinVoiceChannel({
+            channelId: voiceChannel.id,
+            guildId: interaction.guild.id,
+            adapterCreator: interaction.guild.voiceAdapterCreator,
+            selfMute: false,
+            selfDeaf: true
+        });
+    }
+
+    durum.kuyruk.push(videoBilgi);
+
+    if (!durum.aktif) {
+        await siradakiSarkiyiCal(interaction.guild.id);
+        return interaction.editReply(
+            `🎶 **Oynatılıyor:** [${videoBilgi.title}](${videoBilgi.url})${videoBilgi.duration ? ` (\`${videoBilgi.duration}\`)` : ''}`
+        );
+    }
+
+    return interaction.editReply(
+        `➕ **Kuyruğa Eklendi:** [${videoBilgi.title}](${videoBilgi.url})${videoBilgi.duration ? ` (\`${videoBilgi.duration}\`)` : ''}`
+    );
 }
 
-function sayacSifirla(guildId, userId, anahtar) {
-    const key = `${guildId}:${userId}:${anahtar}`;
-    islemSayaclari.delete(key);
-}
+async function siradakiSarkiyiCal(guildId) {
+    const durum = muzikOynaticilar.get(guildId);
+    if (!durum) return;
 
-async function logGonder(guild, baslik, aciklama, renk = '#B91C1C') {
-    if (!GUARD_CONFIG.LOG_KANALI_ID) {
-        console.log(`[GUARD] ${baslik}: ${aciklama}`);
+    const sonraki = durum.kuyruk.shift();
+    if (!sonraki) {
+        durum.aktif = false;
         return;
     }
 
-    const kanal = guild.channels.cache.get(GUARD_CONFIG.LOG_KANALI_ID)
-        || await guild.channels.fetch(GUARD_CONFIG.LOG_KANALI_ID).catch(() => null);
-
-    if (!kanal || !kanal.isTextBased()) return;
-
-    const embed = new EmbedBuilder()
-        .setColor(renk)
-        .setTitle(`🛡️ Flawless Guard | ${baslik}`)
-        .setDescription(aciklama)
-        .setTimestamp();
-
-    await kanal.send({ embeds: [embed] }).catch(() => {});
-}
-
-async function banAt(guild, userId, sebep) {
-    if (guvenliMi(guild, userId)) return false;
-
-    const member = guild.members.cache.get(userId)
-        || await guild.members.fetch(userId).catch(() => null);
-
-    if (!member) return false;
+    durum.aktif = true;
 
     try {
-        if (member.bannable) {
-            await member.ban({ reason: `Flawless Guard: ${sebep}` });
-            return true;
-        }
+        const stream = await play.stream(sonraki.url);
+        const resource = createAudioResource(stream.stream, {
+            inputType: stream.type
+        });
+        durum.player.play(resource);
     } catch (err) {
-        console.error('❌ Ban uygulanırken hata:', err.message);
+        console.error('❌ Akış başlatılamadı:', err.message);
+        await siradakiSarkiyiCal(guildId);
     }
-
-    return false;
 }
-
-async function sonDenetimKaydi(guild, tur, hedefId = null) {
-    try {
-        const logs = await guild.fetchAuditLogs({ type: tur, limit: 5 });
-        const simdi = Date.now();
-
-        for (const [, entry] of logs.entries) {
-            if (simdi - entry.createdTimestamp > 7000) continue;
-            if (hedefId && entry.targetId && entry.targetId !== hedefId) continue;
-            if (entry.executor) return entry.executor;
-        }
-    } catch (err) {
-        console.error('❌ Denetim kaydı okunamadı:', err.message);
-    }
-
-    return null;
-}
-
-// 2 kanal silindiğinde ban
-client.on('channelDelete', async (channel) => {
-    if (!channel.guild) return;
-
-    const yapan = await sonDenetimKaydi(channel.guild, AuditLogEvent.ChannelDelete, channel.id);
-    if (!yapan || guvenliMi(channel.guild, yapan.id)) return;
-
-    const adet = sayacArtir(channel.guild.id, yapan.id, 'channel_delete');
-    if (adet >= GUARD_CONFIG.LIMITLER.KANAL_SILME_BAN_LIMITI) {
-        sayacSifirla(channel.guild.id, yapan.id, 'channel_delete');
-        const banlandi = await banAt(channel.guild, yapan.id, '2 kanal silme limiti aşıldı');
-
-        await logGonder(
-            channel.guild,
-            'Kanal Silme Koruması (Ban)',
-            `**Yetkili:** <@${yapan.id}> (\`${yapan.tag}\`)\n**Son Silinen Kanal:** \`#${channel.name}\`\n**Limit:** 2 Kanal\n**Sonuç:** ${banlandi ? 'Kullanıcı sunucudan yasaklandı (Ban)' : 'Bot rolü yetkisiz olduğu için ban atılamadı'}`
-        );
-    }
-});
-
-// 2 rol silindiğinde ban
-client.on('roleDelete', async (role) => {
-    if (!role.guild) return;
-
-    const yapan = await sonDenetimKaydi(role.guild, AuditLogEvent.RoleDelete, role.id);
-    if (!yapan || guvenliMi(role.guild, yapan.id)) return;
-
-    const adet = sayacArtir(role.guild.id, yapan.id, 'role_delete');
-    if (adet >= GUARD_CONFIG.LIMITLER.ROL_SILME_BAN_LIMITI) {
-        sayacSifirla(role.guild.id, yapan.id, 'role_delete');
-        const banlandi = await banAt(role.guild, yapan.id, '2 rol silme limiti aşıldı');
-
-        await logGonder(
-            role.guild,
-            'Rol Silme Koruması (Ban)',
-            `**Yetkili:** <@${yapan.id}> (\`${yapan.tag}\`)\n**Son Silinen Rol:** \`${role.name}\`\n**Limit:** 2 Rol\n**Sonuç:** ${banlandi ? 'Kullanıcı sunucudan yasaklandı (Ban)' : 'Bot rolü yetkisiz olduğu için ban atılamadı'}`
-        );
-    }
-});
-
-// 2 kişiyi banladığında ban
-client.on('guildBanAdd', async (ban) => {
-    const yapan = await sonDenetimKaydi(ban.guild, AuditLogEvent.MemberBanAdd, ban.user.id);
-    if (!yapan || guvenliMi(ban.guild, yapan.id)) return;
-    if (yapan.id === ban.user.id) return;
-
-    const adet = sayacArtir(ban.guild.id, yapan.id, 'member_ban');
-    if (adet >= GUARD_CONFIG.LIMITLER.BAN_LIMITI) {
-        sayacSifirla(ban.guild.id, yapan.id, 'member_ban');
-        const banlandi = await banAt(ban.guild, yapan.id, '2 kişiyi yasaklama (ban) limiti aşıldı');
-
-        await logGonder(
-            ban.guild,
-            'Toplu Ban Koruması (Ban)',
-            `**Yetkili:** <@${yapan.id}> (\`${yapan.tag}\`)\n**Son Banlanan:** \`${ban.user.tag}\`\n**Limit:** 2 Ban\n**Sonuç:** ${banlandi ? 'Kullanıcı sunucudan yasaklandı (Ban)' : 'Bot rolü yetkisiz olduğu için ban atılamadı'}`
-        );
-    }
-});
-
-// 2 kişiyi sunucudan attığında (kick) ban
-client.on('guildMemberRemove', async (member) => {
-    if (!member.guild) return;
-
-    const yapan = await sonDenetimKaydi(member.guild, AuditLogEvent.MemberKick, member.id);
-    if (!yapan || guvenliMi(member.guild, yapan.id)) return;
-    if (yapan.id === member.id) return;
-
-    const adet = sayacArtir(member.guild.id, yapan.id, 'member_kick');
-    if (adet >= GUARD_CONFIG.LIMITLER.KICK_LIMITI) {
-        sayacSifirla(member.guild.id, yapan.id, 'member_kick');
-        const banlandi = await banAt(member.guild, yapan.id, '2 kişiyi sunucudan atma (kick) limiti aşıldı');
-
-        await logGonder(
-            member.guild,
-            'Toplu Kick Koruması (Ban)',
-            `**Yetkili:** <@${yapan.id}> (\`${yapan.tag}\`)\n**Son Atılan:** \`${member.user.tag}\`\n**Limit:** 2 Kick\n**Sonuç:** ${banlandi ? 'Kullanıcı sunucudan yasaklandı (Ban)' : 'Bot rolü yetkisiz olduğu için ban atılamadı'}`
-        );
-    }
-});
 
 // !klandm ve !topludm komutları
 client.on('messageCreate', async (message) => {
@@ -314,10 +295,28 @@ client.on('messageCreate', async (message) => {
     );
 });
 
-function botHazir() {
+// /oynat slash komutu (herkes kullanabilir)
+client.on('interactionCreate', async (interaction) => {
+    if (!interaction.isChatInputCommand() || !interaction.guild) return;
+
+    if (interaction.commandName === 'oynat') {
+        const aramaMetni = interaction.options.getString('arama', true).trim();
+        await interaction.deferReply();
+
+        try {
+            await sarkiCal(interaction, aramaMetni);
+        } catch (err) {
+            console.error('❌ /oynat hatası:', err.message);
+            await interaction.editReply('❌ Şarkı oynatılırken bir hata oluştu.').catch(() => {});
+        }
+    }
+});
+
+async function botHazir() {
     if (hazirOldu) return;
     hazirOldu = true;
-    console.log(`✅ ${client.user.tag} aktif! Flawless Guard ve DM komutları hazır.`);
+    console.log(`✅ ${client.user.tag} aktif! DM ve /oynat komutları hazır.`);
+    await slashKomutlariKaydet(client);
 }
 
 client.once('ready', botHazir);
