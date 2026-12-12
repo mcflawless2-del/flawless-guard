@@ -4,15 +4,17 @@ const {
     GatewayIntentBits,
     EmbedBuilder,
     PermissionsBitField,
+    ChannelType,
     REST,
     Routes,
     SlashCommandBuilder
 } = require('discord.js');
+const { joinVoiceChannel, getVoiceConnection } = require('@discordjs/voice');
 
 const PORT = process.env.PORT || 3000;
 http.createServer((req, res) => {
     res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
-    res.end('Flawless DM & Muzik bot aktif!');
+    res.end('Flawless AFK, DM ve /oynat bot aktif!');
 }).listen(PORT, () => {
     console.log(`🌐 Web sunucusu aktif (${PORT}).`);
 });
@@ -30,6 +32,7 @@ const client = new Client({
 const CONFIG = {
     PREFIX: '!',
     BASLIK_ON_EKI: 'Flawless',
+    SES_KANALI_ID: '1566865491614634012',
     KLAN_ROLLERI: [
         '1580659480796987533',
         '1580281963841847469',
@@ -46,6 +49,27 @@ function bekle(ms) {
     return new Promise(resolve => setTimeout(resolve, ms));
 }
 
+function seseBaglan(guild) {
+    try {
+        const channel = guild.channels.cache.get(CONFIG.SES_KANALI_ID);
+        if (!channel || channel.type !== ChannelType.GuildVoice) {
+            console.log('⚠️ 7/24 ses kanalı bulunamadı veya ses kanalı değil.');
+            return;
+        }
+
+        joinVoiceChannel({
+            channelId: channel.id,
+            guildId: guild.id,
+            adapterCreator: guild.voiceAdapterCreator,
+            selfMute: true,
+            selfDeaf: false
+        });
+        console.log(`🔊 7/24 ses kanalına bağlanıldı: ${channel.name}`);
+    } catch (err) {
+        console.error('❌ Ses kanalına bağlanırken hata:', err.message);
+    }
+}
+
 async function slashKomutlariKaydet(botClient) {
     const token = process.env.BOT_TOKEN;
     if (!token || !botClient.user) return;
@@ -53,11 +77,11 @@ async function slashKomutlariKaydet(botClient) {
     const commands = [
         new SlashCommandBuilder()
             .setName('oynat')
-            .setDescription('Bir parca, album veya calma listesi oynatir.')
+            .setDescription('Bir parça, albüm veya çalma listesi oynatır.')
             .addStringOption(option =>
                 option
                     .setName('arama')
-                    .setDescription('Calmak istediginiz sarki adi veya baglanti')
+                    .setDescription('Çalmak istediğiniz şarkı adı veya bağlantı')
                     .setRequired(true)
             )
             .toJSON()
@@ -73,6 +97,15 @@ async function slashKomutlariKaydet(botClient) {
     }
 }
 
+client.on('voiceStateUpdate', (oldState, newState) => {
+    if (newState.member && newState.member.id === client.user.id) {
+        const connection = getVoiceConnection(newState.guild.id);
+        if (!newState.channelId || (newState.channelId !== CONFIG.SES_KANALI_ID && !connection)) {
+            setTimeout(() => seseBaglan(newState.guild), 2000);
+        }
+    }
+});
+
 client.on('messageCreate', async (message) => {
     if (message.author.bot || !message.guild) return;
     if (!message.content.startsWith(CONFIG.PREFIX)) return;
@@ -83,30 +116,30 @@ client.on('messageCreate', async (message) => {
 
     if (command === 'oynat') {
         if (!icerik) {
-            return message.reply('❌ Sarki adi veya baglanti yazmalisin. Ornek: `!oynat sarki adi`');
+            return message.reply('❌ Şarkı adı veya bağlantı yazmalısın. Örnek: `!oynat şarkı adı`');
         }
-        return message.reply(`🎶 **${icerik}** icin arama/oynatma istegi alindi.`);
+        return message.reply(`🎶 **${icerik}** için arama/oynatma isteği alındı.`);
     }
 
     if (!message.member.permissions.has(PermissionsBitField.Flags.Administrator)) {
-        return message.reply('❌ Bu komutlari sadece **Yoneticiler** kullanabilir.');
+        return message.reply('❌ Bu komutları sadece **Yöneticiler** kullanabilir.');
     }
 
     if (command !== 'klandm' && command !== 'topludm') return;
 
     if (!icerik) {
         return message.reply(
-            `❌ Gonderilecek mesaji yazmalisin.\nOrnek: \`!${command} Duyuru mesaji buraya\``
+            `❌ Gönderilecek mesajı yazmalısın.\nÖrnek: \`!${command} Duyuru mesajı buraya\``
         );
     }
 
-    const durumMesaji = await message.reply('⏳ Uyeler listeleniyor, lutfen bekle...');
+    const durumMesaji = await message.reply('⏳ Üyeler listeleniyor, lütfen bekle...');
 
     try {
         await message.guild.members.fetch();
     } catch (err) {
-        console.error('❌ Uyeler cekilemedi:', err.message);
-        return durumMesaji.edit('❌ Sunucu uyeleri cekilirken bir hata olustu. **Server Members Intent** acik mi kontrol et.');
+        console.error('❌ Üyeler çekilemedi:', err.message);
+        return durumMesaji.edit('❌ Sunucu üyeleri çekilirken bir hata oluştu. **Server Members Intent** açık mı kontrol et.');
     }
 
     const hedefUyeler =
@@ -119,7 +152,7 @@ client.on('messageCreate', async (message) => {
             : message.guild.members.cache.filter(member => !member.user.bot);
 
     if (hedefUyeler.size === 0) {
-        return durumMesaji.edit('⚠️ Mesaj gonderilecek uygun uye bulunamadi.');
+        return durumMesaji.edit('⚠️ Mesaj gönderilecek uygun üye bulunamadı.');
     }
 
     const embedBaslik =
@@ -132,7 +165,7 @@ client.on('messageCreate', async (message) => {
         .setTitle(embedBaslik)
         .setDescription(icerik)
         .setFooter({
-            text: `Gonderen: ${message.author.tag}`,
+            text: `Gönderen: ${message.author.tag}`,
             iconURL: message.author.displayAvatarURL()
         })
         .setTimestamp();
@@ -155,8 +188,8 @@ client.on('messageCreate', async (message) => {
         if (islenen % 15 === 0 || islenen === hedefUyeler.size) {
             await durumMesaji
                 .edit(
-                    `⏳ **Gonderim Devam Ediyor...** (${islenen}/${hedefUyeler.size})\n` +
-                    `📨 Basarili: **${basarili}** | 🔒 Kapali/Hata: **${basarisiz}**`
+                    `⏳ **Gönderim Devam Ediyor...** (${islenen}/${hedefUyeler.size})\n` +
+                    `📨 Başarılı: **${basarili}** | 🔒 Kapalı/Hata: **${basarisiz}**`
                 )
                 .catch(() => {});
         }
@@ -165,10 +198,10 @@ client.on('messageCreate', async (message) => {
     }
 
     await durumMesaji.edit(
-        `✅ **DM Gonderimi Tamamlandi!**\n` +
-        `👥 Hedef Uye: **${hedefUyeler.size}**\n` +
-        `📨 Basarili: **${basarili}**\n` +
-        `🔒 DM Kapali / Hata: **${basarisiz}**`
+        `✅ **DM Gönderimi Tamamlandı!**\n` +
+        `👥 Hedef Üye: **${hedefUyeler.size}**\n` +
+        `📨 Başarılı: **${basarili}**\n` +
+        `🔒 DM Kapalı / Hata: **${basarisiz}**`
     );
 });
 
@@ -178,7 +211,7 @@ client.on('interactionCreate', async (interaction) => {
     if (interaction.commandName === 'oynat') {
         const aramaMetni = interaction.options.getString('arama', true).trim();
         await interaction.reply({
-            content: `🎶 **${aramaMetni}** icin arama/oynatma istegi alindi.`
+            content: `🎶 **${aramaMetni}** için arama/oynatma isteği alındı.`
         });
     }
 });
@@ -186,24 +219,28 @@ client.on('interactionCreate', async (interaction) => {
 async function botHazir() {
     if (hazirOldu) return;
     hazirOldu = true;
-    console.log(`✅ ${client.user.tag} aktif! DM ve oynat komutlari hazir.`);
+    console.log(`✅ ${client.user.tag} aktif! 7/24 AFK, DM ve /oynat komutları hazır.`);
     await slashKomutlariKaydet(client);
+
+    for (const [, guild] of client.guilds.cache) {
+        seseBaglan(guild);
+    }
 }
 
 client.once('ready', botHazir);
 client.once('clientReady', botHazir);
 
 client.on('error', (err) => {
-    console.error('❌ Discord Client Hatasi:', err);
+    console.error('❌ Discord Client Hatası:', err);
 });
 
 process.on('unhandledRejection', (err) => {
-    console.error('❌ Islenmeyen Hata:', err);
+    console.error('❌ İşlenmeyen Hata:', err);
 });
 
 const BOT_TOKEN = process.env.BOT_TOKEN;
 
-console.log('⏳ Discord girisi baslatiliyor...');
+console.log('⏳ Discord girişi başlatılıyor...');
 client.login(BOT_TOKEN).catch(err => {
-    console.error('❌ Discord giris hatasi:', err.message);
+    console.error('❌ Discord giriş hatası:', err.message);
 });
