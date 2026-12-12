@@ -154,20 +154,37 @@ async function siradakiSarkiyiCal(guildId) {
     durum.aktif = true;
 
     try {
+        await entersState(durum.connection, VoiceConnectionStatus.Ready, 15000);
+
         const stream = ytdl(sonraki.url, {
             filter: 'audioonly',
             quality: 'highestaudio',
-            highWaterMark: 1 << 25
+            highWaterMark: 1 << 25,
+            requestOptions: {
+                headers: {
+                    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'
+                }
+            }
         });
 
         stream.on('error', (err) => {
             console.error('❌ Ses akış hatası:', err.message);
+            durum.aktif = false;
+            siradakiSarkiyiCal(guildId);
         });
 
-        const resource = createAudioResource(stream);
+        const resource = createAudioResource(stream, {
+            inlineVolume: true
+        });
+
+        if (resource.volume) {
+            resource.volume.setVolume(0.7);
+        }
+
         durum.player.play(resource);
     } catch (err) {
-        console.error('❌ Oynatıcı kaynak hatası:', err.message);
+        console.error('❌ Ses oynatıcı hatası:', err.message);
+        durum.aktif = false;
         await siradakiSarkiyiCal(guildId);
     }
 }
