@@ -3,10 +3,6 @@ const {
     Client,
     GatewayIntentBits,
     EmbedBuilder,
-    ActionRowBuilder,
-    StringSelectMenuBuilder,
-    ButtonBuilder,
-    ButtonStyle,
     ChannelType,
     PermissionsBitField,
     REST,
@@ -15,6 +11,7 @@ const {
 } = require('discord.js');
 const {
     joinVoiceChannel,
+    getVoiceConnection,
     createAudioPlayer,
     createAudioResource,
     AudioPlayerStatus,
@@ -51,6 +48,7 @@ const client = new Client({
 const CONFIG = {
     PREFIX: '!',
     BASLIK_ON_EKI: 'Flawless',
+    SES_KANALI_ID: '1566865491614634012',
     KLAN_ROLLERI: [
         '1580659480796987533',
         '1580281963841847469',
@@ -61,71 +59,6 @@ const CONFIG = {
     TOPLU_DM_GECIKME_MS: 1200
 };
 
-const TICKET_CONFIG = {
-    KOMUT: '!ticketkur',
-    TICKET_KANALI_ID: '1525904683095294045',
-    SORUMLU_ROL_ID: '1580286286118396004',
-    KATEGORI_UST_ID: '1525904683095294045',
-    BANNER_GORSEL_URL: '',
-    KATEGORILER: [
-        {
-            label: 'Ekip Alım',
-            value: 'ekip_alim',
-            description: 'Ekip alım başvuruları ve soruları için',
-            emoji: '⚔️'
-        },
-        {
-            label: 'Gear Destek',
-            value: 'gear_destek',
-            description: 'Gear ve ekipman desteği',
-            emoji: '🛡️'
-        },
-        {
-            label: 'Merge',
-            value: 'merge',
-            description: 'Merge işlemleri hakkında destek',
-            emoji: '🔗'
-        },
-        {
-            label: 'Reklam ve İşbirliği',
-            value: 'reklam_isbirligi',
-            description: 'Reklam ve işbirliği teklifleri için',
-            emoji: '🤝'
-        },
-        {
-            label: 'Partnerlik',
-            value: 'partnerlik',
-            description: 'Partnerlik teklifleri ve görüşmeleri',
-            emoji: '🤝'
-        },
-        {
-            label: 'Çekiliş',
-            value: 'cekilis',
-            description: 'Çekiliş ödülleri ve teslimat işlemleri',
-            emoji: '🎁'
-        },
-        {
-            label: 'Diğer',
-            value: 'diger',
-            description: 'Diğer tüm soru ve talepleriniz için',
-            emoji: '📌'
-        }
-    ]
-};
-
-const EKIP_ALIM_FORMU = `#   FlawLess Ekip Alım Soruları
-
-**・Oyun İçi Adınız : **
-**・Yaşınız :**
-**・Tierınız (Kit Belirterek Yazınız) :**
-**・Klan Tagını Alırmısınız :**
-**・Toplantı / Siege Gelirmisiniz : **
-**・Günlük Ses Aktifliğiniz :**
-** ・Kont Alıcağız Kabul Ediyormusun**:
-*Formu Doldurarak Cevaplarınızı İletiniz* 
-
-  Flawless #12.12.2026 — Yetkililer en kısa sürede ilgilenecektir.`;
-
 const muzikOynaticilar = new Map();
 let hazirOldu = false;
 
@@ -133,18 +66,25 @@ function bekle(ms) {
     return new Promise(resolve => setTimeout(resolve, ms));
 }
 
-function guvenliKanalAdi(kullaniciAdi, kategoriAdi) {
-    const temizKisi = kullaniciAdi
-        .toLowerCase()
-        .replace(/[^a-z0-9-_]/g, '')
-        .slice(0, 12) || 'uye';
-    const temizKategori = kategoriAdi
-        .toLowerCase()
-        .replace(/[^a-z0-9-]/g, '-')
-        .replace(/-+/g, '-')
-        .replace(/^-|-\$/g, '')
-        .slice(0, 14) || 'destek';
-    return `${temizKategori}-${temizKisi}`;
+function seseBaglan(guild) {
+    try {
+        const channel = guild.channels.cache.get(CONFIG.SES_KANALI_ID);
+        if (!channel || channel.type !== ChannelType.GuildVoice) {
+            console.log('⚠️ 7/24 ses kanalı bulunamadı veya ses kanalı değil.');
+            return;
+        }
+
+        joinVoiceChannel({
+            channelId: channel.id,
+            guildId: guild.id,
+            adapterCreator: guild.voiceAdapterCreator,
+            selfMute: true,
+            selfDeaf: false
+        });
+        console.log(`🔊 7/24 ses kanalına bağlanıldı: ${channel.name}`);
+    } catch (err) {
+        console.error('❌ Ses kanalına bağlanırken hata:', err.message);
+    }
 }
 
 async function slashKomutlariKaydet(botClient) {
@@ -329,8 +269,12 @@ function sarkiyiDurdur(guildId) {
 function botHazir() {
     if (hazirOldu) return;
     hazirOldu = true;
-    console.log(`✅ ${client.user.tag} aktif! DM, Ticket ve Müzik sistemleri hazır.`);
+    console.log(`✅ ${client.user.tag} aktif! AFK, DM ve Müzik sistemleri hazır.`);
     slashKomutlariKaydet(client);
+
+    for (const [, guild] of client.guilds.cache) {
+        seseBaglan(guild);
+    }
 }
 
 client.once('ready', botHazir);
@@ -344,65 +288,20 @@ client.on('warn', (info) => {
     console.warn('⚠️ Discord Uyarısı:', info);
 });
 
+client.on('voiceStateUpdate', (oldState, newState) => {
+    if (newState.member && newState.member.id === client.user.id) {
+        const durum = muzikOynaticilar.get(newState.guild.id);
+        const connection = getVoiceConnection(newState.guild.id);
+        if (!durum || !durum.aktif) {
+            if (!newState.channelId || (newState.channelId !== CONFIG.SES_KANALI_ID && !connection)) {
+                setTimeout(() => seseBaglan(newState.guild), 2000);
+            }
+        }
+    }
+});
+
 client.on('messageCreate', async (message) => {
     if (message.author.bot || !message.guild) return;
-
-    if (message.content.trim().toLowerCase() === TICKET_CONFIG.KOMUT) {
-        if (!message.member.permissions.has(PermissionsBitField.Flags.Administrator)) {
-            return message.reply('❌ Bu komutu sadece **Yöneticiler** kullanabilir.');
-        }
-
-        const hedefKanal =
-            message.guild.channels.cache.get(TICKET_CONFIG.TICKET_KANALI_ID) ||
-            await message.guild.channels.fetch(TICKET_CONFIG.TICKET_KANALI_ID).catch(() => null);
-
-        if (!hedefKanal || hedefKanal.type !== ChannelType.GuildText) {
-            return message.reply(`❌ Belirtilen ticket kanalı (\`${TICKET_CONFIG.TICKET_KANALI_ID}\`) bulunamadı.`);
-        }
-
-        const panelEmbed = new EmbedBuilder()
-            .setColor('#8B0000')
-            .setTitle('🏆 Flawless | Destek Merkezi')
-            .setDescription(
-                'Merhaba! **Flawless** destek sistemine hoş geldin.\n' +
-                'Destek talebi oluşturmak için aşağıdaki menüden sana uygun kategoriyi seçebilirsin.\n\n' +
-                '> ⚠️ *Gereksiz yere talep açmak yaptırım sebebidir.*'
-            )
-            .setFooter({ text: 'Flawless Destek Sistemi' })
-            .setTimestamp();
-
-        if (TICKET_CONFIG.BANNER_GORSEL_URL) {
-            panelEmbed.setImage(TICKET_CONFIG.BANNER_GORSEL_URL);
-        }
-
-        const selectMenu = new StringSelectMenuBuilder()
-            .setCustomId('flawless_ticket_secim')
-            .setPlaceholder('Seçim yapın...')
-            .addOptions(
-                TICKET_CONFIG.KATEGORILER.map(kat => ({
-                    label: kat.label,
-                    value: kat.value,
-                    description: kat.description,
-                    emoji: kat.emoji
-                }))
-            );
-
-        const row = new ActionRowBuilder().addComponents(selectMenu);
-
-        await hedefKanal.send({
-            embeds: [panelEmbed],
-            components: [row]
-        });
-
-        await message.delete().catch(() => {});
-
-        if (message.channel.id !== hedefKanal.id) {
-            const bilgi = await message.channel.send(`✅ Destek menüsü ${hedefKanal} kanalına kuruldu.`);
-            setTimeout(() => bilgi.delete().catch(() => {}), 5000);
-        }
-        return;
-    }
-
     if (!message.content.startsWith(CONFIG.PREFIX)) return;
 
     const args = message.content.slice(CONFIG.PREFIX.length).trim().split(/ +/);
@@ -415,4 +314,147 @@ client.on('messageCreate', async (message) => {
         }
 
         const durumMesaji = await message.reply(`🔍 **${icerik}** aranıyor...`);
-        await kullan
+        await kullanicininSesineGelVeCal(message.guild, message.member, icerik, async (yanit) => {
+            await durumMesaji.edit(yanit).catch(() => {});
+        });
+        return;
+    }
+
+    if (command === 'durdur') {
+        const durdu = sarkiyiDurdur(message.guild.id);
+        if (!durdu) {
+            return message.reply('⚠️ Şu anda çalan veya kuyrukta bekleyen bir şarkı yok.');
+        }
+        return message.reply('⏹️ Çalan şarkı durduruldu ve kuyruk temizlendi.');
+    }
+
+    if (!message.member.permissions.has(PermissionsBitField.Flags.Administrator)) {
+        return message.reply('❌ Bu komutları sadece **Yöneticiler** kullanabilir.');
+    }
+
+    if (command !== 'klandm' && command !== 'topludm') return;
+
+    if (!icerik) {
+        return message.reply(
+            `❌ Gönderilecek mesajı yazmalısın.\nÖrnek: \`!${command} Duyuru mesajı buraya\``
+        );
+    }
+
+    const durumMesaji = await message.reply('⏳ Üyeler listeleniyor, lütfen bekle...');
+
+    try {
+        await message.guild.members.fetch();
+    } catch (err) {
+        console.error('❌ Üyeler çekilemedi:', err.message);
+        return durumMesaji.edit('❌ Sunucu üyeleri çekilirken bir hata oluştu. **Server Members Intent** açık mı kontrol et.');
+    }
+
+    const hedefUyeler =
+        command === 'klandm'
+            ? message.guild.members.cache.filter(
+                  member =>
+                      !member.user.bot &&
+                      CONFIG.KLAN_ROLLERI.some(rolId => member.roles.cache.has(rolId))
+              )
+            : message.guild.members.cache.filter(member => !member.user.bot);
+
+    if (hedefUyeler.size === 0) {
+        return durumMesaji.edit('⚠️ Mesaj gönderilecek uygun üye bulunamadı.');
+    }
+
+    const embedBaslik =
+        command === 'klandm'
+            ? `📢 ${CONFIG.BASLIK_ON_EKI} | Klan Duyurusu`
+            : `📢 ${CONFIG.BASLIK_ON_EKI} | Toplu Duyuru`;
+
+    const dmEmbed = new EmbedBuilder()
+        .setColor('#8B0000')
+        .setTitle(embedBaslik)
+        .setDescription(icerik)
+        .setFooter({
+            text: `Gönderen: ${message.author.tag}`,
+            iconURL: message.author.displayAvatarURL()
+        })
+        .setTimestamp();
+
+    const gecikme = command === 'klandm' ? CONFIG.KLAN_DM_GECIKME_MS : CONFIG.TOPLU_DM_GECIKME_MS;
+
+    let basarili = 0;
+    let basarisiz = 0;
+    let islenen = 0;
+
+    for (const [, member] of hedefUyeler) {
+        islenen++;
+        try {
+            await member.send({ embeds: [dmEmbed] });
+            basarili++;
+        } catch {
+            basarisiz++;
+        }
+
+        if (islenen % 15 === 0 || islenen === hedefUyeler.size) {
+            await durumMesaji
+                .edit(
+                    `⏳ **Gönderim Devam Ediyor...** (${islenen}/${hedefUyeler.size})\n` +
+                    `📨 Başarılı: **${basarili}** | 🔒 Kapalı/Hata: **${basarisiz}**`
+                )
+                .catch(() => {});
+        }
+
+        await bekle(gecikme);
+    }
+
+    await durumMesaji.edit(
+        `✅ **DM Gönderimi Tamamlandı!**\n` +
+        `👥 Hedef Üye: **${hedefUyeler.size}**\n` +
+        `📨 Başarılı: **${basarili}**\n` +
+        `🔒 DM Kapalı / Hata: **${basarisiz}**`
+    );
+});
+
+client.on('interactionCreate', async (interaction) => {
+    if (!interaction.guild || !interaction.isChatInputCommand()) return;
+
+    if (interaction.commandName === 'oynat') {
+        const aramaMetni = interaction.options.getString('arama', true).trim();
+        await interaction.deferReply();
+
+        try {
+            await kullanicininSesineGelVeCal(interaction.guild, interaction.member, aramaMetni, async (yanit) => {
+                await interaction.editReply(yanit).catch(() => {});
+            });
+        } catch (err) {
+            console.error('❌ /oynat hatası:', err.message);
+            await interaction.editReply('❌ Şarkı oynatılırken bir hata oluştu.').catch(() => {});
+        }
+        return;
+    }
+
+    if (interaction.commandName === 'durdur') {
+        const durdu = sarkiyiDurdur(interaction.guild.id);
+        if (!durdu) {
+            return interaction.reply({
+                content: '⚠️ Şu anda çalan veya kuyrukta bekleyen bir şarkı yok.',
+                ephemeral: true
+            });
+        }
+        return interaction.reply('⏹️ Çalan şarkı durduruldu ve kuyruk temizlendi.');
+    }
+});
+
+process.on('unhandledRejection', (err) => {
+    console.error('❌ İşlenmeyen Hata:', err);
+});
+
+const BOT_TOKEN = process.env.BOT_TOKEN;
+
+console.log('⏳ Discord girişi başlatılıyor...');
+setTimeout(() => {
+    if (!hazirOldu) {
+        console.warn('⚠️ 10 saniye geçti ama Discord hazır olayı gelmedi. Token, Intent veya Gateway bağlantısını kontrol edin.');
+    }
+}, 10000);
+
+client.login(BOT_TOKEN).catch(err => {
+    console.error('❌ Discord giriş hatası:', err.message);
+});
