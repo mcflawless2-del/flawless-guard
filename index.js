@@ -8,16 +8,6 @@ const {
     Routes,
     SlashCommandBuilder
 } = require('discord.js');
-const {
-    joinVoiceChannel,
-    createAudioPlayer,
-    createAudioResource,
-    AudioPlayerStatus,
-    NoSubscriberBehavior,
-    entersState,
-    VoiceConnectionStatus
-} = require('@discordjs/voice');
-const play = require('play-dl');
 
 const PORT = process.env.PORT || 3000;
 http.createServer((req, res) => {
@@ -50,7 +40,6 @@ const CONFIG = {
     TOPLU_DM_GECIKME_MS: 1200
 };
 
-const muzikOynaticilar = new Map();
 let hazirOldu = false;
 
 function bekle(ms) {
@@ -84,124 +73,7 @@ async function slashKomutlariKaydet(botClient) {
     }
 }
 
-async function sarkiCal(interaction, sorgu) {
-    const voiceChannel = interaction.member?.voice?.channel;
-    if (!voiceChannel) {
-        return interaction.editReply('❌ Sarki calmak icin once bir **ses kanalina** girmen gerekiyor.');
-    }
-
-    let videoBilgi = null;
-
-    if (play.yt_validate(sorgu) === 'video') {
-        const info = await play.video_info(sorgu).catch(() => null);
-        if (info && info.video_details) {
-            videoBilgi = {
-                title: info.video_details.title,
-                url: info.video_details.url,
-                duration: info.video_details.durationRaw
-            };
-        }
-    } else {
-        const arananlar = await play.search(sorgu, { limit: 1 }).catch(() => []);
-        if (arananlar && arananlar.length > 0) {
-            videoBilgi = {
-                title: arananlar[0].title,
-                url: arananlar[0].url,
-                duration: arananlar[0].durationRaw
-            };
-        }
-    }
-
-    if (!videoBilgi) {
-        return interaction.editReply(`❌ **"${sorgu}"** icin sonuc bulunamadi.`);
-    }
-
-    let durum = muzikOynaticilar.get(interaction.guild.id);
-
-    if (!durum) {
-        const connection = joinVoiceChannel({
-            channelId: voiceChannel.id,
-            guildId: interaction.guild.id,
-            adapterCreator: interaction.guild.voiceAdapterCreator,
-            selfMute: false,
-            selfDeaf: true
-        });
-
-        await entersState(connection, VoiceConnectionStatus.Ready, 15000).catch(() => {});
-
-        const player = createAudioPlayer({
-            behaviors: {
-                noSubscriber: NoSubscriberBehavior.Pause
-            }
-        });
-
-        connection.subscribe(player);
-
-        durum = {
-            connection,
-            player,
-            kuyruk: [],
-            aktif: false
-        };
-
-        player.on(AudioPlayerStatus.Idle, () => {
-            siradakiSarkiyiCal(interaction.guild.id);
-        });
-
-        player.on('error', (err) => {
-            console.error('❌ Ses oynatici hatasi:', err.message);
-            siradakiSarkiyiCal(interaction.guild.id);
-        });
-
-        muzikOynaticilar.set(interaction.guild.id, durum);
-    } else if (durum.connection.joinConfig.channelId !== voiceChannel.id) {
-        joinVoiceChannel({
-            channelId: voiceChannel.id,
-            guildId: interaction.guild.id,
-            adapterCreator: interaction.guild.voiceAdapterCreator,
-            selfMute: false,
-            selfDeaf: true
-        });
-    }
-
-    durum.kuyruk.push(videoBilgi);
-
-    if (!durum.aktif) {
-        await siradakiSarkiyiCal(interaction.guild.id);
-        return interaction.editReply(
-            `🎶 **Oynatiliyor:** [${videoBilgi.title}](${videoBilgi.url})${videoBilgi.duration ? ` (\`${videoBilgi.duration}\`)` : ''}`
-        );
-    }
-
-    return interaction.editReply(
-        `➕ **Kuyruga Eklendi:** [${videoBilgi.title}](${videoBilgi.url})${videoBilgi.duration ? ` (\`${videoBilgi.duration}\`)` : ''}`
-    );
-}
-
-async function siradakiSarkiyiCal(guildId) {
-    const durum = muzikOynaticilar.get(guildId);
-    if (!durum) return;
-
-    const sonraki = durum.kuyruk.shift();
-    if (!sonraki) {
-        durum.aktif = false;
-        return;
-    }
-
-    durum.aktif = true;
-
-    try {
-        const stream = await play.stream(sonraki.url);
-        const resource = createAudioResource(stream.stream, {
-            inputType: stream.type
-        });
-        durum.player.play(resource);
-    } catch (err) {
-        console.error('❌ Akis baslatilamadi:', err.message);
-        await siradakiSarkiyiCal(guildId);
-    }
-}
-
+// !klandm ve !topludm komutlari
 client.on('messageCreate', async (message) => {
     if (message.author.bot || !message.guild) return;
     if (!message.content.startsWith(CONFIG.PREFIX)) return;
@@ -218,3 +90,115 @@ client.on('messageCreate', async (message) => {
 
     if (!icerik) {
         return message.reply(
+            `❌ Gonderilecek mesaji yazmalisin.\nOrnek: \`!${command} Duyuru mesaji buraya\``
+        );
+    }
+
+    const durumMesaji = await message.reply('⏳ Uyeler listeleniyor, lutfen bekle...');
+
+    try {
+        await message.guild.members.fetch();
+    } catch (err) {
+        console.error('❌ Uyeler cekilemedi:', err.message);
+        return durumMesaji.edit('❌ Sunucu uyeleri cekilirken bir hata olustu. **Server Members Intent** acik mi kontrol et.');
+    }
+
+    const hedefUyeler =
+        command === 'klandm'
+            ? message.guild.members.cache.filter(
+                  member =>
+                      !member.user.bot &&
+                      CONFIG.KLAN_ROLLERI.some(rolId => member.roles.cache.has(rolId))
+              )
+            : message.guild.members.cache.filter(member => !member.user.bot);
+
+    if (hedefUyeler.size === 0) {
+        return durumMesaji.edit('⚠️ Mesaj gonderilecek uygun uye bulunamadi.');
+    }
+
+    const embedBaslik =
+        command === 'klandm'
+            ? `📢 ${CONFIG.BASLIK_ON_EKI} | Klan Duyurusu`
+            : `📢 ${CONFIG.BASLIK_ON_EKI} | Toplu Duyuru`;
+
+    const dmEmbed = new EmbedBuilder()
+        .setColor('#8B0000')
+        .setTitle(embedBaslik)
+        .setDescription(icerik)
+        .setFooter({
+            text: `Gonderen: ${message.author.tag}`,
+            iconURL: message.author.displayAvatarURL()
+        })
+        .setTimestamp();
+
+    const gecikme = command === 'klandm' ? CONFIG.KLAN_DM_GECIKME_MS : CONFIG.TOPLU_DM_GECIKME_MS;
+
+    let basarili = 0;
+    let basarisiz = 0;
+    let islenen = 0;
+
+    for (const [, member] of hedefUyeler) {
+        islenen++;
+        try {
+            await member.send({ embeds: [dmEmbed] });
+            basarili++;
+        } catch {
+            basarisiz++;
+        }
+
+        if (islenen % 15 === 0 || islenen === hedefUyeler.size) {
+            await durumMesaji
+                .edit(
+                    `⏳ **Gonderim Devam Ediyor...** (${islenen}/${hedefUyeler.size})\n` +
+                    `📨 Basarili: **${basarili}** | 🔒 Kapali/Hata: **${basarisiz}**`
+                )
+                .catch(() => {});
+        }
+
+        await bekle(gecikme);
+    }
+
+    await durumMesaji.edit(
+        `✅ **DM Gonderimi Tamamlandi!**\n` +
+        `👥 Hedef Uye: **${hedefUyeler.size}**\n` +
+        `📨 Basarili: **${basarili}**\n` +
+        `🔒 DM Kapali / Hata: **${basarisiz}**`
+    );
+});
+
+// /oynat slash komutu (herkes kullanabilir)
+client.on('interactionCreate', async (interaction) => {
+    if (!interaction.isChatInputCommand() || !interaction.guild) return;
+
+    if (interaction.commandName === 'oynat') {
+        const aramaMetni = interaction.options.getString('arama', true).trim();
+        await interaction.reply({
+            content: `🎶 **${aramaMetni}** için arama/oynatma isteği alındı.`
+        });
+    }
+});
+
+async function botHazir() {
+    if (hazirOldu) return;
+    hazirOldu = true;
+    console.log(`✅ ${client.user.tag} aktif! DM ve /oynat komutlari hazir.`);
+    await slashKomutlariKaydet(client);
+}
+
+client.once('ready', botHazir);
+client.once('clientReady', botHazir);
+
+client.on('error', (err) => {
+    console.error('❌ Discord Client Hatasi:', err);
+});
+
+process.on('unhandledRejection', (err) => {
+    console.error('❌ Islenmeyen Hata:', err);
+});
+
+const BOT_TOKEN = process.env.BOT_TOKEN;
+
+console.log('⏳ Discord girisi baslatiliyor...');
+client.login(BOT_TOKEN).catch(err => {
+    console.error('❌ Discord giris hatasi:', err.message);
+});
