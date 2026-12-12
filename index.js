@@ -73,18 +73,24 @@ async function slashKomutlariKaydet(botClient) {
     }
 }
 
-// !klandm ve !topludm komutlari
 client.on('messageCreate', async (message) => {
     if (message.author.bot || !message.guild) return;
     if (!message.content.startsWith(CONFIG.PREFIX)) return;
 
-    if (!message.member.permissions.has(PermissionsBitField.Flags.Administrator)) {
-        return message.reply('❌ Bu komutlari sadece **Yoneticiler** kullanabilir.');
-    }
-
     const args = message.content.slice(CONFIG.PREFIX.length).trim().split(/ +/);
     const command = args.shift()?.toLowerCase();
     const icerik = args.join(' ').trim();
+
+    if (command === 'oynat') {
+        if (!icerik) {
+            return message.reply('❌ Sarki adi veya baglanti yazmalisin. Ornek: `!oynat sarki adi`');
+        }
+        return message.reply(`🎶 **${icerik}** icin arama/oynatma istegi alindi.`);
+    }
+
+    if (!message.member.permissions.has(PermissionsBitField.Flags.Administrator)) {
+        return message.reply('❌ Bu komutlari sadece **Yoneticiler** kullanabilir.');
+    }
 
     if (command !== 'klandm' && command !== 'topludm') return;
 
@@ -166,14 +172,13 @@ client.on('messageCreate', async (message) => {
     );
 });
 
-// /oynat slash komutu (herkes kullanabilir)
 client.on('interactionCreate', async (interaction) => {
     if (!interaction.isChatInputCommand() || !interaction.guild) return;
 
     if (interaction.commandName === 'oynat') {
         const aramaMetni = interaction.options.getString('arama', true).trim();
         await interaction.reply({
-            content: `🎶 **${aramaMetni}** için arama/oynatma isteği alındı.`
+            content: `🎶 **${aramaMetni}** icin arama/oynatma istegi alindi.`
         });
     }
 });
@@ -181,7 +186,7 @@ client.on('interactionCreate', async (interaction) => {
 async function botHazir() {
     if (hazirOldu) return;
     hazirOldu = true;
-    console.log(`✅ ${client.user.tag} aktif! DM ve /oynat komutlari hazir.`);
+    console.log(`✅ ${client.user.tag} aktif! DM ve oynat komutlari hazir.`);
     await slashKomutlariKaydet(client);
 }
 
