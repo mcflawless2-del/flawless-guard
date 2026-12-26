@@ -2,6 +2,7 @@ const http = require('http');
 const {
     Client,
     GatewayIntentBits,
+    EmbedBuilder,
     ChannelType,
     PermissionsBitField,
     REST,
@@ -41,18 +42,24 @@ const client = new Client({
         GatewayIntentBits.GuildMessages,
         GatewayIntentBits.MessageContent,
         GatewayIntentBits.GuildMembers,
-        GatewayIntentBits.GuildVoiceStates
+        GatewayIntentBits.GuildVoiceStates,
+        GatewayIntentBits.GuildPresences
     ]
 });
 
 const CONFIG = {
     PREFIX: '!',
     BASLIK_ON_EKI: 'Flawless',
-    SES_KANALI_ID: '1566865491614634012'
+    SES_KANALI_ID: '1566865491614634012',
+    AKTIFLIK_KANALI_ID: '1585179401476116501',
+    AKTIFLIK_SAAT: 20,
+    AKTIFLIK_DAKIKA: 0,
+    TIMEZONE: 'Europe/Istanbul'
 };
 
 const muzikOynaticilar = new Map();
 let hazirOldu = false;
+let sonOtomatikAktiflikTarihi = '';
 
 function seseBaglan(guild) {
     try {
@@ -73,6 +80,109 @@ function seseBaglan(guild) {
     } catch (err) {
         console.error('❌ Ses kanalına bağlanırken hata:', err.message);
     }
+}
+
+function trZamanBilgisi(date = new Date()) {
+    const parts = new Intl.DateTimeFormat('tr-TR', {
+        timeZone: CONFIG.TIMEZONE,
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false
+    }).formatToParts(date);
+
+    const map = Object.fromEntries(parts.map(p => [p.type, p.value]));
+    return {
+        gun: map.day,
+        ay: map.month,
+        yil: map.year,
+        saat: Number(map.hour),
+        dakika: Number(map.minute),
+        saatDakika: `${map.hour}:${map.minute}`,
+        tarihNoktali: `${map.day}.${map.month}.${map.year}`,
+        tarihAnahtar: `${map.year}-${map.month}-${map.day}`
+    };
+}
+
+function kFormatla(sayi) {
+    if (sayi >= 1000) {
+        return `${(sayi / 1000).toFixed(1)}K`;
+    }
+    return String(sayi);
+}
+
+async function aktiflikEmbedOlustur(guild) {
+    await guild.members.fetch().catch(() => {});
+
+    const sesSayisi = guild.voiceStates.cache.filter(vs => vs.channelId && !vs.member?.user?.bot).size;
+
+    const onlineSayisi = guild.members.cache.filter(m => {
+        if (m.user.bot) return false;
+        const status = m.presence?.status;
+        return status === 'online' || status === 'idle' || status === 'dnd';
+    }).size;
+
+    const toplamUye = guild.memberCount || guild.members.cache.size;
+    const zaman = trZamanBilgisi();
+
+    const baslik = `${CONFIG.BASLIK_ON_EKI} #${kFormatla(toplamUye)} aktiflik #rapor`;
+
+    return new EmbedBuilder()
+        .setColor('#2B2D31')
+        .setAuthor({
+            name: baslik,
+            iconURL: guild.iconURL({ extension: 'png', size: 128 }) || undefined
+        })
+        .addFields(
+            { name: '🔊', value: `**${sesSayisi}**`, inline: true },
+            { name: '🟢', value: `**${onlineSayisi}**`, inline: true },
+            { name: '⚪', value: `**${toplamUye}**`, inline: true },
+            { name: '🕒', value: zaman.saatDakika, inline: true },
+            { name: '🕒', value: zaman.saatDakika, inline: true },
+            { name: '🕒', value: zaman.saatDakika, inline: true }
+        )
+        .setFooter({ text: zaman.tarihNoktali });
+}
+
+async function aktiflikGonder(guild, hedefKanalId = CONFIG.AKTIFLIK_KANALI_ID) {
+    const channel =
+        guild.channels.cache.get(hedefKanalId) ||
+        await guild.channels.fetch(hedefKanalId).catch(() => null);
+
+    if (!channel || channel.type !== ChannelType.GuildText) {
+        return { ok: false, reason: `Kanal bulunamadı veya metin kanalı değil: \`${hedefKanalId}\`` };
+    }
+
+    const embed = await aktiflikEmbedOlustur(guild);
+    await channel.send({ embeds: [embed] });
+    return { ok: true, channel };
+}
+
+function otomatikAktiflikZamanlayiciBaslat() {
+    setInterval(async () => {
+        const zaman = trZamanBilgisi();
+        if (
+            zaman.saat === CONFIG.AKTIFLIK_SAAT &&
+            zaman.dakika === CONFIG.AKTIFLIK_DAKIKA &&
+            sonOtomatikAktiflikTarihi !== zaman.tarihAnahtar
+        ) {
+            sonOtomatikAktiflikTarihi = zaman.tarihAnahtar;
+
+            for (const [, guild] of client.guilds.cache) {
+                const sonuc = await aktiflikGonder(guild, CONFIG.AKTIFLIK_KANALI_ID).catch(err => ({
+                    ok: false,
+                    reason: err.message
+                }));
+                if (!sonuc.ok) {
+                    console.error(`❌ Otomatik aktiflik gönderilemedi (${guild.name}):`, sonuc.reason);
+                } else {
+                    console.log(`📊 20:00 aktiflik raporu gönderildi: ${guild.name} -> #${sonuc.channel.name}`);
+                }
+            }
+        }
+    }, 20000);
 }
 
 async function slashKomutlariKaydet(botClient) {
@@ -274,8 +384,9 @@ function sarkiyiDurdur(guildId) {
 function botHazir() {
     if (hazirOldu) return;
     hazirOldu = true;
-    console.log(`✅ ${client.user.tag} aktif! AFK ve Müzik sistemleri hazır.`);
+    console.log(`✅ ${client.user.tag} aktif! AFK, Müzik ve Aktiflik sistemleri hazır.`);
     slashKomutlariKaydet(client);
+    otomatikAktiflikZamanlayiciBaslat();
 
     for (const [, guild] of client.guilds.cache) {
         seseBaglan(guild);
@@ -311,6 +422,21 @@ client.on('messageCreate', async (message) => {
     const args = message.content.slice(CONFIG.PREFIX.length).trim().split(/ +/);
     const command = args.shift()?.toLowerCase();
     const icerik = args.join(' ').trim();
+
+    if (command === 'aktiflik') {
+        if (!message.member.permissions.has(PermissionsBitField.Flags.Administrator)) {
+            return message.reply('❌ Bu komutu sadece **Yöneticiler** kullanabilir.');
+        }
+
+        const hedefKanalId = args[0]?.replace(/[<@!>#]/g, '') || message.channel.id;
+        const sonuc = await aktiflikGonder(message.guild, hedefKanalId);
+
+        if (!sonuc.ok) {
+            return message.reply(`❌ ${sonuc.reason}`);
+        }
+
+        return message.reply(`✅ Aktiflik raporu ${sonuc.channel} kanalına gönderildi.`);
+    }
 
     if (command === 'oynat') {
         if (!icerik) {
