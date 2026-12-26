@@ -42,8 +42,7 @@ const client = new Client({
         GatewayIntentBits.GuildMessages,
         GatewayIntentBits.MessageContent,
         GatewayIntentBits.GuildMembers,
-        GatewayIntentBits.GuildVoiceStates,
-        GatewayIntentBits.GuildPresences
+        GatewayIntentBits.GuildVoiceStates
     ]
 });
 
@@ -51,15 +50,22 @@ const CONFIG = {
     PREFIX: '!',
     BASLIK_ON_EKI: 'Flawless',
     SES_KANALI_ID: '1566865491614634012',
-    AKTIFLIK_KANALI_ID: '1585179401476116501',
-    AKTIFLIK_SAAT: 20,
-    AKTIFLIK_DAKIKA: 0,
-    TIMEZONE: 'Europe/Istanbul'
+    KLAN_ROLLERI: [
+        '1580659480796987533',
+        '1580281963841847469',
+        '1580292507378389064',
+        '1580281968363442387'
+    ],
+    KLAN_DM_GECIKME_MS: 450,
+    TOPLU_DM_GECIKME_MS: 1200
 };
 
 const muzikOynaticilar = new Map();
 let hazirOldu = false;
-let sonOtomatikAktiflikTarihi = '';
+
+function bekle(ms) {
+    return new Promise(resolve => setTimeout(resolve, ms));
+}
 
 function seseBaglan(guild) {
     try {
@@ -80,109 +86,6 @@ function seseBaglan(guild) {
     } catch (err) {
         console.error('❌ Ses kanalına bağlanırken hata:', err.message);
     }
-}
-
-function trZamanBilgisi(date = new Date()) {
-    const parts = new Intl.DateTimeFormat('tr-TR', {
-        timeZone: CONFIG.TIMEZONE,
-        year: 'numeric',
-        month: '2-digit',
-        day: '2-digit',
-        hour: '2-digit',
-        minute: '2-digit',
-        hour12: false
-    }).formatToParts(date);
-
-    const map = Object.fromEntries(parts.map(p => [p.type, p.value]));
-    return {
-        gun: map.day,
-        ay: map.month,
-        yil: map.year,
-        saat: Number(map.hour),
-        dakika: Number(map.minute),
-        saatDakika: `${map.hour}:${map.minute}`,
-        tarihNoktali: `${map.day}.${map.month}.${map.year}`,
-        tarihAnahtar: `${map.year}-${map.month}-${map.day}`
-    };
-}
-
-function kFormatla(sayi) {
-    if (sayi >= 1000) {
-        return `${(sayi / 1000).toFixed(1)}K`;
-    }
-    return String(sayi);
-}
-
-async function aktiflikEmbedOlustur(guild) {
-    await guild.members.fetch().catch(() => {});
-
-    const sesSayisi = guild.voiceStates.cache.filter(vs => vs.channelId && !vs.member?.user?.bot).size;
-
-    const onlineSayisi = guild.members.cache.filter(m => {
-        if (m.user.bot) return false;
-        const status = m.presence?.status;
-        return status === 'online' || status === 'idle' || status === 'dnd';
-    }).size;
-
-    const toplamUye = guild.memberCount || guild.members.cache.size;
-    const zaman = trZamanBilgisi();
-
-    const baslik = `${CONFIG.BASLIK_ON_EKI} #${kFormatla(toplamUye)} aktiflik #rapor`;
-
-    return new EmbedBuilder()
-        .setColor('#2B2D31')
-        .setAuthor({
-            name: baslik,
-            iconURL: guild.iconURL({ extension: 'png', size: 128 }) || undefined
-        })
-        .addFields(
-            { name: '🔊', value: `**${sesSayisi}**`, inline: true },
-            { name: '🟢', value: `**${onlineSayisi}**`, inline: true },
-            { name: '⚪', value: `**${toplamUye}**`, inline: true },
-            { name: '🕒', value: zaman.saatDakika, inline: true },
-            { name: '🕒', value: zaman.saatDakika, inline: true },
-            { name: '🕒', value: zaman.saatDakika, inline: true }
-        )
-        .setFooter({ text: zaman.tarihNoktali });
-}
-
-async function aktiflikGonder(guild, hedefKanalId = CONFIG.AKTIFLIK_KANALI_ID) {
-    const channel =
-        guild.channels.cache.get(hedefKanalId) ||
-        await guild.channels.fetch(hedefKanalId).catch(() => null);
-
-    if (!channel || channel.type !== ChannelType.GuildText) {
-        return { ok: false, reason: `Kanal bulunamadı veya metin kanalı değil: \`${hedefKanalId}\`` };
-    }
-
-    const embed = await aktiflikEmbedOlustur(guild);
-    await channel.send({ embeds: [embed] });
-    return { ok: true, channel };
-}
-
-function otomatikAktiflikZamanlayiciBaslat() {
-    setInterval(async () => {
-        const zaman = trZamanBilgisi();
-        if (
-            zaman.saat === CONFIG.AKTIFLIK_SAAT &&
-            zaman.dakika === CONFIG.AKTIFLIK_DAKIKA &&
-            sonOtomatikAktiflikTarihi !== zaman.tarihAnahtar
-        ) {
-            sonOtomatikAktiflikTarihi = zaman.tarihAnahtar;
-
-            for (const [, guild] of client.guilds.cache) {
-                const sonuc = await aktiflikGonder(guild, CONFIG.AKTIFLIK_KANALI_ID).catch(err => ({
-                    ok: false,
-                    reason: err.message
-                }));
-                if (!sonuc.ok) {
-                    console.error(`❌ Otomatik aktiflik gönderilemedi (${guild.name}):`, sonuc.reason);
-                } else {
-                    console.log(`📊 20:00 aktiflik raporu gönderildi: ${guild.name} -> #${sonuc.channel.name}`);
-                }
-            }
-        }
-    }, 20000);
 }
 
 async function slashKomutlariKaydet(botClient) {
@@ -384,9 +287,8 @@ function sarkiyiDurdur(guildId) {
 function botHazir() {
     if (hazirOldu) return;
     hazirOldu = true;
-    console.log(`✅ ${client.user.tag} aktif! AFK, Müzik ve Aktiflik sistemleri hazır.`);
+    console.log(`✅ ${client.user.tag} aktif! AFK, DM ve Müzik sistemleri hazır.`);
     slashKomutlariKaydet(client);
-    otomatikAktiflikZamanlayiciBaslat();
 
     for (const [, guild] of client.guilds.cache) {
         seseBaglan(guild);
@@ -423,21 +325,6 @@ client.on('messageCreate', async (message) => {
     const command = args.shift()?.toLowerCase();
     const icerik = args.join(' ').trim();
 
-    if (command === 'aktiflik') {
-        if (!message.member.permissions.has(PermissionsBitField.Flags.Administrator)) {
-            return message.reply('❌ Bu komutu sadece **Yöneticiler** kullanabilir.');
-        }
-
-        const hedefKanalId = args[0]?.replace(/[<@!>#]/g, '') || message.channel.id;
-        const sonuc = await aktiflikGonder(message.guild, hedefKanalId);
-
-        if (!sonuc.ok) {
-            return message.reply(`❌ ${sonuc.reason}`);
-        }
-
-        return message.reply(`✅ Aktiflik raporu ${sonuc.channel} kanalına gönderildi.`);
-    }
-
     if (command === 'oynat') {
         if (!icerik) {
             return message.reply('❌ Şarkı adı veya bağlantı yazmalısın. Örnek: `!oynat era7`');
@@ -457,6 +344,89 @@ client.on('messageCreate', async (message) => {
         }
         return message.reply('⏹️ Çalan şarkı durduruldu ve kuyruk temizlendi.');
     }
+
+    if (!message.member.permissions.has(PermissionsBitField.Flags.Administrator)) {
+        return message.reply('❌ Bu komutları sadece **Yöneticiler** kullanabilir.');
+    }
+
+    if (command !== 'klandm' && command !== 'topludm') return;
+
+    if (!icerik) {
+        return message.reply(
+            `❌ Gönderilecek mesajı yazmalısın.\nÖrnek: \`!${command} Duyuru mesajı buraya\``
+        );
+    }
+
+    const durumMesaji = await message.reply('⏳ Üyeler listeleniyor, lütfen bekle...');
+
+    try {
+        await message.guild.members.fetch();
+    } catch (err) {
+        console.error('❌ Üyeler çekilemedi:', err.message);
+        return durumMesaji.edit('❌ Sunucu üyeleri çekilirken bir hata oluştu. **Server Members Intent** açık mı kontrol et.');
+    }
+
+    const hedefUyeler =
+        command === 'klandm'
+            ? message.guild.members.cache.filter(
+                  member =>
+                      !member.user.bot &&
+                      CONFIG.KLAN_ROLLERI.some(rolId => member.roles.cache.has(rolId))
+              )
+            : message.guild.members.cache.filter(member => !member.user.bot);
+
+    if (hedefUyeler.size === 0) {
+        return durumMesaji.edit('⚠️ Mesaj gönderilecek uygun üye bulunamadı.');
+    }
+
+    const embedBaslik =
+        command === 'klandm'
+            ? `📢 ${CONFIG.BASLIK_ON_EKI} | Klan Duyurusu`
+            : `📢 ${CONFIG.BASLIK_ON_EKI} | Toplu Duyuru`;
+
+    const dmEmbed = new EmbedBuilder()
+        .setColor('#8B0000')
+        .setTitle(embedBaslik)
+        .setDescription(icerik)
+        .setFooter({
+            text: `Gönderen: ${message.author.tag}`,
+            iconURL: message.author.displayAvatarURL()
+        })
+        .setTimestamp();
+
+    const gecikme = command === 'klandm' ? CONFIG.KLAN_DM_GECIKME_MS : CONFIG.TOPLU_DM_GECIKME_MS;
+
+    let basarili = 0;
+    let basarisiz = 0;
+    let islenen = 0;
+
+    for (const [, member] of hedefUyeler) {
+        islenen++;
+        try {
+            await member.send({ embeds: [dmEmbed] });
+            basarili++;
+        } catch {
+            basarisiz++;
+        }
+
+        if (islenen % 15 === 0 || islenen === hedefUyeler.size) {
+            await durumMesaji
+                .edit(
+                    `⏳ **Gönderim Devam Ediyor...** (${islenen}/${hedefUyeler.size})\n` +
+                    `📨 Başarılı: **${basarili}** | 🔒 Kapalı/Hata: **${basarisiz}**`
+                )
+                .catch(() => {});
+        }
+
+        await bekle(gecikme);
+    }
+
+    await durumMesaji.edit(
+        `✅ **DM Gönderimi Tamamlandı!**\n` +
+        `👥 Hedef Üye: **${hedefUyeler.size}**\n` +
+        `📨 Başarılı: **${basarili}**\n` +
+        `🔒 DM Kapalı / Hata: **${basarisiz}**`
+    );
 });
 
 client.on('interactionCreate', async (interaction) => {
