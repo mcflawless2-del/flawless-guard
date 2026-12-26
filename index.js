@@ -26,7 +26,13 @@ const {
     AudioPlayerStatus,
     NoSubscriberBehavior
 } = require('@discordjs/voice');
-const play = require('play-dl');
+
+let play = null;
+try {
+    play = require('play-dl');
+} catch {
+    console.warn('⚠️ play-dl bulunamadı; müzik komutları için `npm install play-dl` veya `yarn add play-dl` kur.');
+}
 
 const PORT = process.env.PORT || 3000;
 http.createServer((req, res) => {
@@ -766,6 +772,7 @@ function muzikDurumuGetir(guildId) {
 }
 
 async function muzikAra(query) {
+    if (!play) return null;
     const temiz = query.trim();
     const gecerliUrl = play.yt_validate(temiz);
 
@@ -790,6 +797,7 @@ async function muzikAra(query) {
 }
 
 async function muzikCal(guildId, song) {
+    if (!play) return;
     const guild = client.guilds.cache.get(guildId);
     if (!guild) return;
 
@@ -809,6 +817,10 @@ async function muzikCal(guildId, song) {
 }
 
 async function muzikOynatIstegi(guild, member, textChannelId, query) {
+    if (!play) {
+        return '❌ Müzik modülü (`play-dl`) kurulu değil.';
+    }
+
     const voiceChannel = member?.voice?.channel;
     if (!voiceChannel || voiceChannel.type !== ChannelType.GuildVoice) {
         return '❌ Müzik çalmak için önce bir ses kanalına gir.';
@@ -1115,4 +1127,555 @@ client.on('voiceStateUpdate', (oldState, newState) => {
         sesVerisiniKaydet();
     } else if (oncekiKanal && yeniKanal && oncekiKanal !== yeniKanal) {
         oturumuKapatVeEkle(guildId, userId, simdi);
-        aktifSesOtur
+        aktifSesOturumlari.set(`${guildId}:${userId}`, simdi);
+        sesVerisiniKaydet();
+    }
+});
+
+client.on('messageCreate', async (message) => {
+    if (message.author.bot || !message.guild) return;
+
+    if (message.content.trim().toLowerCase() === TICKET_CONFIG.KOMUT) {
+        if (!message.member.permissions.has(PermissionsBitField.Flags.Administrator)) {
+            return message.reply('❌ Bu komutu sadece **Yöneticiler** kullanabilir.');
+        }
+
+        const hedefKanal = message.channel;
+        if (!hedefKanal || hedefKanal.type !== ChannelType.GuildText) {
+            return message.reply('❌ Bu komut sadece bir metin kanalında kullanılabilir.');
+        }
+
+        const panelEmbed = new EmbedBuilder()
+            .setColor('#8B0000')
+            .setTitle('🏆 Flawless | Destek Merkezi')
+            .setDescription(
+                'Merhaba! **Flawless** destek sistemine hoş geldin.\n' +
+                'Destek talebi oluşturmak için aşağıdaki menüden sana uygun kategoriyi seçebilirsin.\n\n' +
+                '> ⚠️ *Gereksiz yere talep açmak yaptırım sebebidir.*'
+            )
+            .setFooter({ text: 'Flawless Destek Sistemi' })
+            .setTimestamp();
+
+        if (TICKET_CONFIG.BANNER_GORSEL_URL) {
+            panelEmbed.setImage(TICKET_CONFIG.BANNER_GORSEL_URL);
+        }
+
+        const selectMenu = new StringSelectMenuBuilder()
+            .setCustomId('flawless_ticket_secim')
+            .setPlaceholder('Seçim yapın...')
+            .addOptions(
+                TICKET_CONFIG.KATEGORILER.map(kat => ({
+                    label: kat.label,
+                    value: kat.value,
+                    description: kat.description,
+                    emoji: kat.emoji
+                }))
+            );
+
+        const row = new ActionRowBuilder().addComponents(selectMenu);
+
+        await hedefKanal.send({
+            embeds: [panelEmbed],
+            components: [row]
+        });
+
+        await message.delete().catch(() => {});
+        return;
+    }
+
+    if (!message.content.startsWith(CONFIG.PREFIX)) return;
+
+    const args = message.content.slice(CONFIG.PREFIX.length).trim().split(/ +/);
+    const command = args.shift()?.toLowerCase();
+    const icerik = args.join(' ').trim();
+
+    if (command === 'oynat' || command === 'play') {
+        if (!icerik) {
+            return message.reply('❌ Kullanım: `!oynat <müzik ismi veya link>`');
+        }
+        const sonuc = await muzikOynatIstegi(message.guild, message.member, message.channel.id, icerik);
+        return message.reply(sonuc);
+    }
+
+    if (command === 'durdur' || command === 'stop') {
+        return message.reply(muzikDurdurIstegi(message.guild.id));
+    }
+
+    if (command === 'atla' || command === 'skip') {
+        return message.reply(muzikAtlaIstegi(message.guild.id));
+    }
+
+    if (command === 'sira' || command === 'queue') {
+        return message.reply(muzikSiraMesaji(message.guild.id));
+    }
+
+    if (command === 'whitelist' || command === 'wl') {
+        if (!message.member.permissions.has(PermissionsBitField.Flags.Administrator)) {
+            return message.reply('❌ Bu komutu sadece **Yöneticiler** kullanabilir.');
+        }
+
+        const altKomut = args[0]?.toLowerCase();
+        const guildId = message.guild.id;
+        whitelistVerisi[guildId] = Array.isArray(whitelistVerisi[guildId]) ? whitelistVerisi[guildId] : [];
+
+        if (altKomut === 'liste' || !altKomut) {
+            const liste = whitelistListesi(guildId);
+            if (!liste.length) {
+                return message.reply('🛡️ Whitelist şu anda boş.');
+            }
+            return message.reply(`🛡️ **Whitelist Kullanıcıları:**\n${liste.map(id => `• <@${id}> (\`${id}\`)`).join('\n')}`);
+        }
+
+        const hedefId =
+            message.mentions.users.first()?.id ||
+            args[1]?.replace(/[<@!>]/g, '');
+
+        if (!hedefId) {
+            return message.reply('❌ Kullanım: `!whitelist ekle @kişi`, `!whitelist sil @kişi`, `!whitelist liste`');
+        }
+
+        if (altKomut === 'ekle') {
+            if (!whitelistVerisi[guildId].includes(hedefId)) {
+                whitelistVerisi[guildId].push(hedefId);
+                whitelistKaydet();
+            }
+            return message.reply(`✅ <@${hedefId}> whitelist'e eklendi.`);
+        }
+
+        if (altKomut === 'sil' || altKomut === 'cikar' || altKomut === 'çıkar') {
+            whitelistVerisi[guildId] = whitelistVerisi[guildId].filter(id => id !== hedefId);
+            whitelistKaydet();
+            return message.reply(`🗑️ <@${hedefId}> whitelist'ten çıkarıldı.`);
+        }
+
+        return message.reply('❌ Geçersiz alt komut. Kullanım: `!whitelist ekle | sil | liste`');
+    }
+
+    if (command === 'aktiflik') {
+        if (!message.member.permissions.has(PermissionsBitField.Flags.Administrator)) {
+            return message.reply('❌ Bu komutu sadece **Yöneticiler** kullanabilir.');
+        }
+
+        const hedefKanalId = args[0]?.replace(/[<@!>#]/g, '') || message.channel.id;
+        const sonuc = await aktiflikGonder(message.guild, hedefKanalId);
+
+        if (!sonuc.ok) {
+            return message.reply(`❌ ${sonuc.reason}`);
+        }
+
+        return message.reply(`✅ Aktiflik raporu ${sonuc.channel} kanalına gönderildi.`);
+    }
+
+    if (command === 'ses' || command === 'sesaktiflik') {
+        aktifOturumlariFlushEt(false);
+        await message.guild.members.fetch().catch(() => {});
+
+        const etiketliUye = message.mentions.members.first();
+        const argId = args[0]?.replace(/[<@!>]/g, '');
+        const hedefUye =
+            etikliUye ||
+            (argId ? await message.guild.members.fetch(argId).catch(() => null) : null);
+
+        if (hedefUye) {
+            const ms = kullaniciToplamSesMs(message.guild.id, hedefUye.id);
+            const liste = sunucuSesSiralamasi(message.guild);
+            const siraIdx = liste.findIndex(x => x.userId === hedefUye.id);
+            const siraText = siraIdx >= 0 ? `#${siraIdx + 1}` : 'Sıralamada yok';
+
+            const embed = new EmbedBuilder()
+                .setColor('#8B0000')
+                .setTitle('🔊 Ses Aktifliği')
+                .setDescription(
+                    `${hedefUye} kullanıcısının bu sunucudaki toplam ses aktifliği:\n` +
+                    `⏱️ Süre: **${sureFormatla(ms)}**\n` +
+                    `🏆 Sıralama: **${siraText}**`
+                )
+                .setThumbnail(hedefUye.user.displayAvatarURL())
+                .setFooter({ text: 'Flawless Ses Takip Sistemi' })
+                .setTimestamp();
+
+            return message.reply({ embeds: [embed] });
+        }
+
+        const paket = sesSiralamaMesajPaketi(message.guild, message.author.id, 0, 'embed');
+        const gonderilen = await message.reply(paket);
+
+        sesPanelOturumlari.set(gonderilen.id, {
+            guildId: message.guild.id,
+            ownerId: message.author.id,
+            page: 0,
+            mode: 'embed',
+            expiresAt: Date.now() + 10 * 60 * 1000
+        });
+        return;
+    }
+
+    if (!message.member.permissions.has(PermissionsBitField.Flags.Administrator)) {
+        return message.reply('❌ Bu komutları sadece **Yöneticiler** kullanabilir.');
+    }
+
+    if (command === 'yedekrol') {
+        const durumMesaji = await message.reply('Başladı');
+
+        try {
+            await message.guild.members.fetch();
+        } catch (err) {
+            console.error('❌ Üyeler çekilemedi:', err.message);
+            return durumMesaji.edit('❌ Üyeler çekilemedi. İşlem tamamlandı').catch(() => {});
+        }
+
+        const hedefUyeler = message.guild.members.cache.filter(
+            member =>
+                !member.user.bot &&
+                CONFIG.YEDEKROL_KAYNAK_ROLLERI.some(rolId => member.roles.cache.has(rolId))
+        );
+
+        const sonucMesaji = await yedekRolDagıt(message.guild, hedefUyeler, CONFIG.YEDEKROL_HEDEF_ROLLERI);
+        return durumMesaji.edit(sonucMesaji).catch(() => {});
+    }
+
+    if (command !== 'klandm' && command !== 'topludm') return;
+
+    if (!icerik) {
+        return message.reply(
+            `❌ Gönderilecek mesajı yazmalısın.\nÖrnek: \`!${command} Duyuru mesajı buraya\``
+        );
+    }
+
+    const durumMesaji = await message.reply('⏳ Üyeler listeleniyor, lütfen bekle...');
+
+    try {
+        await message.guild.members.fetch();
+    } catch (err) {
+        console.error('❌ Üyeler çekilemedi:', err.message);
+        return durumMesaji.edit('❌ Sunucu üyeleri çekilirken bir hata oluştu. **Server Members Intent** açık mı kontrol et.');
+    }
+
+    const hedefUyeler =
+        command === 'klandm'
+            ? message.guild.members.cache.filter(
+                  member =>
+                      !member.user.bot &&
+                      CONFIG.KLAN_ROLLERI.some(rolId => member.roles.cache.has(rolId))
+              )
+            : message.guild.members.cache.filter(member => !member.user.bot);
+
+    if (hedefUyeler.size === 0) {
+        return durumMesaji.edit('⚠️ Mesaj gönderilecek uygun üye bulunamadı.');
+    }
+
+    const embedBaslik =
+        command === 'klandm'
+            ? `📢 ${CONFIG.BASLIK_ON_EKI} | Klan Duyurusu`
+            : `📢 ${CONFIG.BASLIK_ON_EKI} | Toplu Duyuru`;
+
+    const dmEmbed = new EmbedBuilder()
+        .setColor('#8B0000')
+        .setTitle(embedBaslik)
+        .setDescription(icerik)
+        .setFooter({
+            text: `Gönderen: ${message.author.tag}`,
+            iconURL: message.author.displayAvatarURL()
+        })
+        .setTimestamp();
+
+    const gecikme = command === 'klandm' ? CONFIG.KLAN_DM_GECIKME_MS : CONFIG.TOPLU_DM_GECIKME_MS;
+
+    let basarili = 0;
+    let basarisiz = 0;
+    let islenen = 0;
+
+    for (const [, member] of hedefUyeler) {
+        islenen++;
+        try {
+            await member.send({ embeds: [dmEmbed] });
+            basarili++;
+        } catch {
+            basarisiz++;
+        }
+
+        if (islenen % 15 === 0 || islenen === hedefUyeler.size) {
+            await durumMesaji
+                .edit(
+                    `⏳ **Gönderim Devam Ediyor...** (${islenen}/${hedefUyeler.size})\n` +
+                    `📨 Başarılı: **${basarili}** | 🔒 Kapalı/Hata: **${basarisiz}**`
+                )
+                .catch(() => {});
+        }
+
+        await bekle(gecikme);
+    }
+
+    await durumMesaji.edit(
+        `✅ **DM Gönderimi Tamamlandı!**\n` +
+        `👥 Hedef Üye: **${hedefUyeler.size}**\n` +
+        `📨 Başarılı: **${basarili}**\n` +
+        `🔒 DM Kapalı / Hata: **${basarisiz}**`
+    );
+});
+
+client.on('interactionCreate', async (interaction) => {
+    if (!interaction.guild) return;
+
+    if (interaction.isChatInputCommand()) {
+        if (interaction.commandName === 'oynat') {
+            const muzik = interaction.options.getString('muzik', true);
+            await interaction.deferReply();
+            const sonuc = await muzikOynatIstegi(interaction.guild, interaction.member, interaction.channel.id, muzik);
+            return interaction.editReply(sonuc);
+        }
+
+        if (interaction.commandName === 'durdur') {
+            return interaction.reply(muzikDurdurIstegi(interaction.guild.id));
+        }
+
+        if (interaction.commandName === 'atla') {
+            return interaction.reply(muzikAtlaIstegi(interaction.guild.id));
+        }
+
+        if (interaction.commandName === 'sira') {
+            return interaction.reply(muzikSiraMesaji(interaction.guild.id));
+        }
+    }
+
+    if (interaction.isStringSelectMenu() && interaction.customId.startsWith('ses_sec_')) {
+        aktifOturumlariFlushEt(false);
+        const secilenUserId = interaction.values[0];
+        const ms = kullaniciToplamSesMs(interaction.guild.id, secilenUserId);
+        const liste = sunucuSesSiralamasi(interaction.guild);
+        const siraIdx = liste.findIndex(x => x.userId === secilenUserId);
+
+        return interaction.reply({
+            content: `🔊 <@${secilenUserId}> — Toplam Ses Aktifliği: **${sureFormatla(ms)}** (${siraIdx >= 0 ? `#${siraIdx + 1}` : 'Sıralamada yok'})`,
+            flags: MessageFlags.Ephemeral
+        });
+    }
+
+    if (interaction.isButton() && (
+        interaction.customId.startsWith('ses_geri_') ||
+        interaction.customId.startsWith('ses_ileri_') ||
+        interaction.customId.startsWith('ses_mod_')
+    )) {
+        aktifOturumlariFlushEt(false);
+
+        const oturum = sesPanelOturumlari.get(interaction.message.id) || {
+            guildId: interaction.guild.id,
+            ownerId: interaction.user.id,
+            page: 0,
+            mode: 'embed'
+        };
+
+        if (interaction.customId.startsWith('ses_geri_')) {
+            oturum.page = Math.max(0, oturum.page - 1);
+        } else if (interaction.customId.startsWith('ses_ileri_')) {
+            oturum.page += 1;
+        } else if (interaction.customId.startsWith('ses_mod_')) {
+            oturum.mode = oturum.mode === 'embed' ? 'text' : 'embed';
+        }
+
+        const paket = sesSiralamaMesajPaketi(interaction.guild, oturum.ownerId, oturum.page, oturum.mode);
+        sesPanelOturumlari.set(interaction.message.id, oturum);
+        return interaction.update(paket);
+    }
+
+    if (interaction.isStringSelectMenu() && interaction.customId === 'flawless_ticket_secim') {
+        const secilenDeger = interaction.values[0];
+        const kategoriBilgi = TICKET_CONFIG.KATEGORILER.find(k => k.value === secilenDeger);
+        if (!kategoriBilgi) return;
+
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+
+        const mevcutKanal = interaction.guild.channels.cache.find(
+            ch =>
+                ch.type === ChannelType.GuildText &&
+                ch.topic &&
+                ch.topic.includes(`ticket_sahibi:${interaction.user.id}`)
+        );
+
+        if (mevcutKanal) {
+            return interaction.editReply({
+                content: `⚠️ Zaten açık bir destek talebin bulunuyor: ${mevcutKanal}`
+            });
+        }
+
+        const ustKategori =
+            interaction.guild.channels.cache.get(TICKET_CONFIG.KATEGORI_UST_ID) ||
+            await interaction.guild.channels.fetch(TICKET_CONFIG.KATEGORI_UST_ID).catch(() => null);
+
+        if (!ustKategori || ustKategori.type !== ChannelType.GuildCategory) {
+            return interaction.editReply({
+                content: `❌ Belirtilen ticket kategorisi (\`${TICKET_CONFIG.KATEGORI_UST_ID}\`) bulunamadı veya kategori değil.`
+            });
+        }
+
+        const kanalAdi = guvenliKanalAdi(interaction.user.username, kategoriBilgi.label);
+
+        const izinler = [
+            {
+                id: interaction.guild.roles.everyone.id,
+                deny: [PermissionsBitField.Flags.ViewChannel]
+            },
+            {
+                id: interaction.user.id,
+                allow: [
+                    PermissionsBitField.Flags.ViewChannel,
+                    PermissionsBitField.Flags.SendMessages,
+                    PermissionsBitField.Flags.ReadMessageHistory,
+                    PermissionsBitField.Flags.AttachFiles
+                ]
+            },
+            {
+                id: TICKET_CONFIG.SORUMLU_ROL_ID,
+                allow: [
+                    PermissionsBitField.Flags.ViewChannel,
+                    PermissionsBitField.Flags.SendMessages,
+                    PermissionsBitField.Flags.ReadMessageHistory,
+                    PermissionsBitField.Flags.ManageChannels
+                ]
+            }
+        ];
+
+        if (client.user) {
+            izinler.push({
+                id: client.user.id,
+                allow: [
+                    PermissionsBitField.Flags.ViewChannel,
+                    PermissionsBitField.Flags.SendMessages,
+                    PermissionsBitField.Flags.ReadMessageHistory,
+                    PermissionsBitField.Flags.ManageChannels
+                ]
+            });
+        }
+
+        try {
+            const acilanKanal = await interaction.guild.channels.create({
+                name: kanalAdi,
+                type: ChannelType.GuildText,
+                parent: ustKategori.id,
+                topic: `ticket_sahibi:${interaction.user.id} | kategori:${kategoriBilgi.label}`,
+                permissionOverwrites: izinler
+            });
+
+            const icerikEmbed = new EmbedBuilder()
+                .setColor('#8B0000')
+                .setTitle(`${kategoriBilgi.emoji} ${kategoriBilgi.label} Talebi`)
+                .setDescription(
+                    `Merhaba ${interaction.user}, **${kategoriBilgi.label}** kategorisinde destek talebin açıldı.\n` +
+                    `Yetkililer (<@&${TICKET_CONFIG.SORUMLU_ROL_ID}>) en kısa sürede seninle ilgilenecektir.\n\n` +
+                    `Talebi üstlenmek için **Bileti Üstlen**, kapatmak için **Talebi Kapat** butonunu kullanabilirsiniz.`
+                )
+                .setFooter({ text: 'Flawless Destek Sistemi' })
+                .setTimestamp();
+
+            const ustlenButon = new ButtonBuilder()
+                .setCustomId('flawless_ticket_ustlen')
+                .setLabel('Bileti Üstlen')
+                .setStyle(ButtonStyle.Success)
+                .setEmoji('🙋‍♂️');
+
+            const kapatButon = new ButtonBuilder()
+                .setCustomId('flawless_ticket_kapat')
+                .setLabel('Talebi Kapat')
+                .setStyle(ButtonStyle.Danger)
+                .setEmoji('🔒');
+
+            const butonRow = new ActionRowBuilder().addComponents(ustlenButon, kapatButon);
+
+            await acilanKanal.send({
+                content: `${interaction.user} | <@&${TICKET_CONFIG.SORUMLU_ROL_ID}>`,
+                embeds: [icerikEmbed],
+                components: [butonRow]
+            });
+
+            if (kategoriBilgi.value === 'ekip_alim') {
+                await acilanKanal.send(EKIP_ALIM_FORMU);
+            }
+
+            await interaction.editReply({
+                content: `✅ Destek talebin oluşturuldu: ${acilanKanal}`
+            });
+        } catch (err) {
+            console.error('❌ Ticket kanalı oluşturulurken hata:', err.message);
+            await interaction.editReply({
+                content: '❌ Ticket kanalı açılamadı. Botun **Kanalları Yönet** yetkisine sahip olduğundan emin olun.'
+            });
+        }
+    }
+
+    if (interaction.isButton() && interaction.customId === 'flawless_ticket_ustlen') {
+        const yetkiliMi =
+            interaction.member.permissions.has(PermissionsBitField.Flags.Administrator) ||
+            interaction.member.roles.cache.has(TICKET_CONFIG.SORUMLU_ROL_ID);
+
+        if (!yetkiliMi) {
+            return interaction.reply({
+                content: '❌ Bu bileti yalnızca yetkililer üstlenebilir.',
+                flags: MessageFlags.Ephemeral
+            });
+        }
+
+        const guncelUstlenButon = new ButtonBuilder()
+            .setCustomId('flawless_ticket_ustlen')
+            .setLabel(`Üstlenildi: ${interaction.user.username}`)
+            .setStyle(ButtonStyle.Secondary)
+            .setEmoji('✅')
+            .setDisabled(true);
+
+        const kapatButon = new ButtonBuilder()
+            .setCustomId('flawless_ticket_kapat')
+            .setLabel('Talebi Kapat')
+            .setStyle(ButtonStyle.Danger)
+            .setEmoji('🔒');
+
+        const yeniRow = new ActionRowBuilder().addComponents(guncelUstlenButon, kapatButon);
+
+        await interaction.update({ components: [yeniRow] });
+        await interaction.followUp({
+            content: `✅ Bu bilet ${interaction.user} tarafından üstlenildi.`
+        });
+    }
+
+    if (interaction.isButton() && interaction.customId === 'flawless_ticket_kapat') {
+        const yetkiliMi =
+            interaction.member.permissions.has(PermissionsBitField.Flags.Administrator) ||
+            interaction.member.roles.cache.has(TICKET_CONFIG.SORUMLU_ROL_ID);
+
+        const kanalSahibiMi =
+            interaction.channel.topic &&
+            interaction.channel.topic.includes(`ticket_sahibi:${interaction.user.id}`);
+
+        if (!yetkiliMi && !kanalSahibiMi) {
+            return interaction.reply({
+                content: '❌ Bu talebi kapatma yetkin yok.',
+                flags: MessageFlags.Ephemeral
+            });
+        }
+
+        await interaction.reply('🔒 Destek talebi 3 saniye içinde kapatılıyor...');
+
+        setTimeout(async () => {
+            await interaction.channel.delete().catch(() => {});
+        }, 3000);
+    }
+});
+
+for (const sig of ['SIGINT', 'SIGTERM']) {
+    process.on(sig, () => {
+        aktifOturumlariFlushEt(true);
+        for (const [, guild] of client.guilds.cache) {
+            sunucuyuYedekle(guild);
+        }
+        process.exit(0);
+    });
+}
+
+process.on('unhandledRejection', (err) => {
+    console.error('❌ İşlenmeyen Promise Hatası:', err);
+});
+
+process.on('uncaughtException', (err) => {
+    console.error('❌ Yakalanmamış İstisna:', err);
+    aktifOturumlariFlushEt(true);
+});
+
+client.login(process.env.DISCORD_TOKEN || process.env.BOT_TOKEN);
