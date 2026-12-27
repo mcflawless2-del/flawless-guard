@@ -1,7 +1,7 @@
 {
   "name": "flawless-discord-bot",
   "version": "1.0.0",
-  "description": "Flawless DM, Ticket ve Muzik botu",
+  "description": "Flawless DM, Ticket, Sohbet ve Muzik botu",
   "main": "index.js",
   "scripts": {
     "start": "node index.js"
